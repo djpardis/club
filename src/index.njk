@@ -153,6 +153,47 @@ bodyClass: page-home
 </footer>
 
 <script>
+  function _stampZeroBits(bytes, bits) {
+    var rem = bits;
+    for (var i = 0; i < bytes.length && rem > 0; i++) {
+      if (rem >= 8) { if (bytes[i] !== 0) return false; rem -= 8; }
+      else { return (bytes[i] >> (8 - rem)) === 0; }
+    }
+    return rem <= 0;
+  }
+
+  async function _solveStamp(challengeEndpoint) {
+    if (!challengeEndpoint || !window.crypto || !window.crypto.subtle) return null;
+    var res = await fetch(challengeEndpoint, {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
+      credentials: 'omit', mode: 'cors'
+    });
+    if (!res.ok) return null;
+    var chal = await res.json().catch(function () { return null; });
+    if (!chal || !chal.required || !chal.salt || !(chal.difficulty > 0)) return null;
+    var enc = new TextEncoder();
+    var batch = 64;
+    for (var base = 0; ; base += batch) {
+      var jobs = [];
+      for (var i = 0; i < batch; i++) {
+        jobs.push(crypto.subtle.digest('SHA-256', enc.encode(chal.salt + ':' + (base + i))));
+      }
+      var digests = await Promise.all(jobs);
+      for (var j = 0; j < batch; j++) {
+        if (_stampZeroBits(new Uint8Array(digests[j]), chal.difficulty)) {
+          return {
+            salt: chal.salt,
+            difficulty: chal.difficulty,
+            expires_at: chal.expires_at,
+            signature: chal.signature,
+            nonce: base + j
+          };
+        }
+      }
+    }
+  }
+
   (function () {
     var form = document.querySelector('[data-updates-form]');
     if (!form) return;
@@ -166,47 +207,6 @@ bodyClass: page-home
     var hpInput = form.querySelector('input[name="website"]');
     var orig = button ? button.textContent : 'Join';
 
-    function hasZeroBits(bytes, bits) {
-      var rem = bits;
-      for (var i = 0; i < bytes.length && rem > 0; i++) {
-        if (rem >= 8) { if (bytes[i] !== 0) return false; rem -= 8; }
-        else { return (bytes[i] >> (8 - rem)) === 0; }
-      }
-      return rem <= 0;
-    }
-
-    async function solveChallenge() {
-      if (!window.crypto || !window.crypto.subtle) return null;
-      var res = await fetch(challengeEndpoint, {
-        method: 'GET',
-        headers: { 'Accept': 'application/json' },
-        credentials: 'omit', mode: 'cors'
-      });
-      if (!res.ok) return null;
-      var chal = await res.json().catch(function () { return null; });
-      if (!chal || !chal.required) return null;
-      var enc = new TextEncoder();
-      var batch = 64;
-      for (var base = 0; ; base += batch) {
-        var jobs = [];
-        for (var i = 0; i < batch; i++) {
-          jobs.push(crypto.subtle.digest('SHA-256', enc.encode(chal.salt + ':' + (base + i))));
-        }
-        var digests = await Promise.all(jobs);
-        for (var j = 0; j < batch; j++) {
-          if (hasZeroBits(new Uint8Array(digests[j]), chal.difficulty)) {
-            return {
-              salt: chal.salt,
-              difficulty: chal.difficulty,
-              expires_at: chal.expires_at,
-              signature: chal.signature,
-              nonce: base + j
-            };
-          }
-        }
-      }
-    }
-
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       if (!form.reportValidity()) return;
@@ -214,7 +214,7 @@ bodyClass: page-home
       if (!email) return;
       if (status) status.textContent = '';
       if (button) { button.disabled = true; button.textContent = '...'; }
-      solveChallenge().then(function (challenge) {
+      _solveStamp(challengeEndpoint).then(function (challenge) {
         var payload = { email: email, source: source, website: hpInput ? hpInput.value : '' };
         if (challenge) payload.challenge = challenge;
         return fetch(endpoint, {
@@ -246,6 +246,7 @@ bodyClass: page-home
     var status = form.querySelector('[data-booking-status]');
     var button = form.querySelector('button[type="submit"]');
     var dateInput = form.querySelector('[data-event-date]');
+    var challengeEndpoint = form.action.replace(/\/submit\/([^/]+)$/, '/challenge/$1');
     function today() { var n = new Date(); return n.getFullYear() + '-' + String(n.getMonth()+1).padStart(2,'0') + '-' + String(n.getDate()).padStart(2,'0'); }
     if (dateInput) {
       dateInput.setAttribute('min', today());
@@ -259,7 +260,12 @@ bodyClass: page-home
       if (!form.reportValidity()) return;
       if (status) status.textContent = '';
       if (button) button.disabled = true;
-      fetch(form.action, { method: 'POST', body: new FormData(form) })
+      var data = new FormData(form);
+      (challengeEndpoint !== form.action ? _solveStamp(challengeEndpoint) : Promise.resolve(null))
+        .then(function (challenge) {
+          if (challenge) data.set('challenge', JSON.stringify(challenge));
+          return fetch(form.action, { method: 'POST', body: data });
+        })
         .then(function (r) { if (r.ok) { window.location.href = form.dataset.successUrl || '/book/thanks/'; return; } throw new Error('Failed'); })
         .catch(function (err) {
           if (status) status.textContent = err instanceof TypeError ? 'Unreachable.' : 'Error.';
