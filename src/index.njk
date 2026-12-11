@@ -182,13 +182,15 @@ bodyClass: page-home
       var digests = await Promise.all(jobs);
       for (var j = 0; j < batch; j++) {
         if (_stampZeroBits(new Uint8Array(digests[j]), chal.difficulty)) {
-          return {
+          var sol = {
             salt: chal.salt,
             difficulty: chal.difficulty,
             expires_at: chal.expires_at,
             signature: chal.signature,
             nonce: base + j
           };
+          if (typeof chal.issued_at === 'number') sol.issued_at = chal.issued_at;
+          return sol;
         }
       }
     }
@@ -247,6 +249,20 @@ bodyClass: page-home
     var button = form.querySelector('button[type="submit"]');
     var dateInput = form.querySelector('[data-event-date]');
     var challengeEndpoint = form.action.replace(/\/submit\/([^/]+)$/, '/challenge/$1');
+    var challengePromise = null;
+    var interaction = { keydowns: 0, pastes: 0, focused: new Set() };
+    function ensureChallenge() {
+      if (!challengePromise && challengeEndpoint !== form.action) {
+        challengePromise = _solveStamp(challengeEndpoint).catch(function () { return null; });
+      }
+      return challengePromise;
+    }
+    form.addEventListener('focusin', function (ev) {
+      if (ev.target && ev.target.name) interaction.focused.add(ev.target.name);
+      ensureChallenge();
+    });
+    form.addEventListener('keydown', function () { interaction.keydowns += 1; });
+    form.addEventListener('paste', function () { interaction.pastes += 1; });
     function today() { var n = new Date(); return n.getFullYear() + '-' + String(n.getMonth()+1).padStart(2,'0') + '-' + String(n.getDate()).padStart(2,'0'); }
     if (dateInput) {
       dateInput.setAttribute('min', today());
@@ -261,8 +277,21 @@ bodyClass: page-home
       if (status) status.textContent = '';
       if (button) button.disabled = true;
       var data = new FormData(form);
-      (challengeEndpoint !== form.action ? _solveStamp(challengeEndpoint) : Promise.resolve(null))
+      data.set('interaction', JSON.stringify({
+        keydowns: interaction.keydowns,
+        pastes: interaction.pastes,
+        focusedFields: interaction.focused.size
+      }));
+      (challengeEndpoint !== form.action ? ensureChallenge() : Promise.resolve(null))
         .then(function (challenge) {
+          if (challenge && challenge.expires_at <= Date.now() + 5000) {
+            challengePromise = null;
+            return ensureChallenge();
+          }
+          return challenge;
+        })
+        .then(function (challenge) {
+          challengePromise = null;
           if (challenge) data.set('challenge', JSON.stringify(challenge));
           return fetch(form.action, { method: 'POST', body: data });
         })
