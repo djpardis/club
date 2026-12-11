@@ -208,6 +208,16 @@ bodyClass: page-home
     var emailInput = form.querySelector('input[type="email"]');
     var hpInput = form.querySelector('input[name="website"]');
     var orig = button ? button.textContent : 'Join';
+    var challengePromise = null;
+
+    function ensureChallenge() {
+      if (!challengePromise && challengeEndpoint !== endpoint) {
+        challengePromise = _solveStamp(challengeEndpoint).catch(function () { return null; });
+      }
+      return challengePromise;
+    }
+
+    form.addEventListener('focusin', ensureChallenge);
 
     form.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -216,7 +226,14 @@ bodyClass: page-home
       if (!email) return;
       if (status) status.textContent = '';
       if (button) { button.disabled = true; button.textContent = '...'; }
-      _solveStamp(challengeEndpoint).then(function (challenge) {
+      (challengeEndpoint !== endpoint ? ensureChallenge() : Promise.resolve(null)).then(function (challenge) {
+        if (challenge && challenge.expires_at <= Date.now() + 5000) {
+          challengePromise = null;
+          return ensureChallenge();
+        }
+        return challenge;
+      }).then(function (challenge) {
+        challengePromise = null;
         var payload = { email: email, source: source, website: hpInput ? hpInput.value : '' };
         if (challenge) payload.challenge = challenge;
         return fetch(endpoint, {
